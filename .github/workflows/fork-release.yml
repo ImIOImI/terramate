@@ -1,0 +1,47 @@
+# Release workflow of this fork. Push a tag `v<VERSION>` to publish a release.
+name: fork-release
+
+on:
+  push:
+    tags:
+      - 'v*stackid*' # a plus sign is special in this filter
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@93397bea11091df50f3d7e59dc26a7711a8bcfbe # v4
+        with:
+          go-version-file: go.mod
+
+      - name: Check that the tag matches VERSION
+        run: test "$GITHUB_REF_NAME" = "v$(tr -d '[:space:]' < VERSION)"
+
+      - name: Test
+        run: go test -count=1 ./config/... ./engine/... ./generate/... ./hcl/... ./stack/... ./commands/... ./ls/...
+
+      - name: Package
+        run: ./hack/fork/package.sh
+
+      - name: Install the .deb and check its version
+        run: |
+          sudo dpkg -i dist/terramate_*_linux_amd64.deb
+          test "$(terramate version)" = "$(tr -d '[:space:]' < VERSION)"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY"
+          --verify-tag
+          --title "$GITHUB_REF_NAME"
+          --notes-file hack/fork/RELEASE_NOTES.md
