@@ -4,6 +4,9 @@
 package generate
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
@@ -16,6 +19,12 @@ import (
 )
 
 func (g *gState) generateBundleStacks(report *genreport.Report, allowCreate bool) {
+	// Without allowCreate nothing is written. In this case the remaining setup is still
+	// required to find out which other files are outdated.
+	if !g.checkBundleStackIDs(report) && allowCreate {
+		return
+	}
+
 	// Creating a stack reloads its subtree, which replaces the tree nodes of all stacks nested
 	// below it. Therefore all stacks are created first, before anything is attached to their nodes.
 	createdBy := map[project.Path]*config.Bundle{}
@@ -32,6 +41,59 @@ func (g *gState) generateBundleStacks(report *genreport.Report, allowCreate bool
 			g.setupBundleStack(bundle, stack, createdBy[stack.Dir] == bundle)
 		}
 	}
+}
+
+// checkBundleStackIDs reports a failure for each bundle stack whose ID can't be used.
+// It runs before any stack is created, so that nothing is written in this case.
+func (g *gState) checkBundleStackIDs(report *genreport.Report) bool {
+	valid := true
+	fail := func(dir project.Path, format string, args ...any) {
+		report.AddFailure(dir, errors.E(config.ErrStackValidation, fmt.Sprintf(format, args...)))
+		valid = false
+	}
+
+	// IDs are compared like in config.LoadAllStacks.
+	dirByID := map[string]project.Path{}
+	for _, tree := range g.root.Tree().Stacks() {
+		if id := tree.Node.Stack.ID; id != "" {
+			dirByID[strings.ToLower(id)] = tree.Dir()
+		}
+	}
+
+	newIDs := map[project.Path]string{}
+	for _, bundle := range g.registry.Bundles {
+		for _, st := range bundle.Stacks {
+			if st.Skipped || st.ID == "" {
+				continue
+			}
+
+			tree, ok := g.root.Lookup(st.Dir)
+			exists := ok && tree.IsStack()
+			if exists && tree.Node.Stack.ID != "" {
+				if id := tree.Node.Stack.ID; st.DeclaredID != "" && st.DeclaredID != id {
+					fail(st.Dir, "stack has id %q but bundle %q declares %q: the id of an existing stack is never changed, "+
+						"because state may be stored under it. Declare an id that is the same on every run, or edit the stack",
+						id, bundle.Name, st.DeclaredID)
+				}
+				continue
+			}
+
+			if id, ok := newIDs[st.Dir]; ok {
+				if id != st.ID {
+					fail(st.Dir, "bundles define different ids for the same stack: %q and %q", id, st.ID)
+				}
+				continue
+			}
+			newIDs[st.Dir] = st.ID
+
+			if dir, ok := dirByID[strings.ToLower(st.ID)]; ok {
+				fail(st.Dir, "id %q of bundle %q is already used by stack %q", st.ID, bundle.Name, dir)
+				continue
+			}
+			dirByID[strings.ToLower(st.ID)] = st.Dir
+		}
+	}
+	return valid
 }
 
 // createBundleStack creates the stack if it doesn't exist yet and reports if it was created.
@@ -58,10 +120,15 @@ func (g *gState) createBundleStack(bundle *config.Bundle, stackMeta config.Stack
 		return false
 	}
 
+	id := stackMeta.ID
+	if id == "" {
+		id = uuid.NewString()
+	}
+
 	// We only write ID. Other attributes will be inherited dynamically from the bundle stack.
 	stackCfg := config.Stack{
 		Dir: stackMeta.Dir,
-		ID:  uuid.NewString(),
+		ID:  id,
 	}
 
 	logger.Debug().Msg("creating stack")
@@ -107,9 +174,12 @@ func (g *gState) setupBundleStack(bundle *config.Bundle, stackMeta config.StackM
 		return
 	}
 
-	if created {
-		st := stackTree.Node.Stack
+	st := stackTree.Node.Stack
+	if st.ID == "" {
+		st.ID = stackMeta.DeclaredID
+	}
 
+	if created {
 		st.Name = stackMeta.Name
 		st.Description = stackMeta.Description
 		st.Tags = stackMeta.Tags

@@ -130,6 +130,7 @@ func applyBundleStack(root *config.Root, bundleStack config.StackMetadata) error
 		}
 	}
 
+	useFromBundleIfEmpty(&st.ID, bundleStack.DeclaredID)
 	useFromBundleIfEmpty(&st.Name, bundleStack.Name)
 	useFromBundleIfEmpty(&st.Description, bundleStack.Description)
 

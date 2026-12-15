@@ -20,6 +20,18 @@ Given a version number `MAJOR.MINOR.PATCH`, we increment the:
 - Backward compatibility in versions `0.0.z` is **not guaranteed** when `z` is increased.
 - Backward compatibility in versions `0.y.z` is **not guaranteed** when `y` is increased.
 
+## Unreleased (fork)
+
+### Added
+
+- Add `id` to the `metadata` block of `define bundle stack`. It is used when the stack is created. Without it, a UUID is generated as before.
+  - The ID of an existing stack is never changed. `terramate generate` fails if it differs from the one in the bundle.
+  - `terramate generate` fails before it creates any stack if an ID is already in use.
+- Add `bundle.stacks.<label>.id` and `bundle.stacks.<label>.path` to bundles, e.g. to set `from_stack_id` for outputs sharing.
+  - They are available in `export` blocks, in stack `metadata` other than `id` and `path`, and in component inputs.
+  - Stacks that are skipped with `condition` are not included.
+- Add `stacks` to the objects returned by `tm_bundle()` and `tm_bundles()`.
+
 ## 0.17.4
 
 ### Fixed

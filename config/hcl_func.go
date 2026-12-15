@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,12 +19,30 @@ import (
 	"github.com/terramate-io/terramate/errors"
 	"github.com/terramate-io/terramate/generate/resolve"
 	"github.com/terramate-io/terramate/preempt"
+	"github.com/terramate-io/terramate/project"
 )
 
 // Registry stores several lists of common objects we may want to look up.
 type Registry struct {
 	Environments []*Environment
 	Bundles      []*Bundle
+
+	// newStackIDs holds the IDs of stacks that do not exist yet. Bundles that
+	// contribute to the same new stack have to agree on its ID.
+	newStackIDs map[project.Path]string
+}
+
+// newStackID returns a UUID for the not yet existing stack at dir.
+func (r *Registry) newStackID(dir project.Path) string {
+	id, ok := r.newStackIDs[dir]
+	if !ok {
+		if r.newStackIDs == nil {
+			r.newStackIDs = map[project.Path]string{}
+		}
+		id = uuid.NewString()
+		r.newStackIDs[dir] = id
+	}
+	return id
 }
 
 // BundleAliasAwaitKey computes the preempt await key for a bundle with the given
@@ -217,6 +236,7 @@ func MakeObjectFromBundle(b *Bundle) cty.Value {
 		"input":       cty.ObjectVal(b.Inputs),
 		"export":      cty.ObjectVal(b.Exports),
 		"environment": MakeEnvObject(b.Environment),
+		"stacks":      makeBundleStacksObject(maps.Values(b.Stacks)),
 	})
 }
 

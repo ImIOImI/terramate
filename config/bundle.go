@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"path"
 	"slices"
@@ -67,6 +68,14 @@ type Metadata struct {
 // StackMetadata holds metadata for a stack within a bundle.
 type StackMetadata struct {
 	Dir project.Path
+
+	// Label is the label of the bundle stack definition.
+	Label string
+	// ID is the effective stack ID: the one of the existing stack, else DeclaredID, else a
+	// new UUID. It is empty if the stack exists without an ID and the bundle declares none.
+	ID string
+	// DeclaredID is the evaluated metadata.id. Empty if the bundle does not set it.
+	DeclaredID string
 
 	Name        string
 	Description string
@@ -451,6 +460,12 @@ func EvalBundle(ctx context.Context, root *Root, resolveAPI resolve.API, evalctx
 		evaluated.Alias = fmt.Sprintf("%s:%s", inst.Workdir.String(), inst.Name)
 	}
 
+	// This has to come before anything that can refer to bundle.stacks.
+	stacksByLabel, err := evalBundleStackIDs(root, evalctx, inst, defineBundle, reg)
+	if err != nil {
+		return nil, err
+	}
+
 	evaluated.Exports, err = evalBundleExports(evalctx, defineBundle)
 	if err != nil {
 		return nil, err
@@ -459,7 +474,7 @@ func EvalBundle(ctx context.Context, root *Root, resolveAPI resolve.API, evalctx
 	compBundleObject, _ := evalctx.GetNamespace("bundle")
 
 	// instantiate each stack metadata
-	for _, stackDef := range defineBundle.Stacks {
+	for label, stackDef := range defineBundle.Stacks {
 		envComponents := make([]*hcl.Component, len(stackDef.Components))
 		for i, comp := range stackDef.Components {
 			clonedComp := *comp
@@ -468,27 +483,10 @@ func EvalBundle(ctx context.Context, root *Root, resolveAPI resolve.API, evalctx
 			envComponents[i] = &clonedComp
 		}
 
-		stackMeta := StackMetadata{
-			Components: envComponents,
-		}
-
-		if stackDef.Condition != nil {
-			value, err := evalctx.Eval(stackDef.Condition.Expr)
-			if err != nil {
-				return nil, err
-			}
-			if value.Type() != cty.Bool {
-				return nil, errors.E(
-					ErrSchema,
-					"condition has type %s but must be boolean",
-					value.Type().FriendlyName(),
-				)
-			}
-			stackMeta.Skipped = value.False()
-		}
+		stackMeta := stacksByLabel[label]
+		stackMeta.Components = envComponents
 
 		attrValues := []*ast.Attribute{
-			stackDef.Metadata.Path,
 			stackDef.Metadata.Name,
 			stackDef.Metadata.Description,
 			stackDef.Metadata.Tags,
@@ -518,14 +516,6 @@ func EvalBundle(ctx context.Context, root *Root, resolveAPI resolve.API, evalctx
 			}
 
 			switch attr.Name {
-			case "path":
-				var str string
-				str, err = EvalString(evalctx, attr.Expr, attr.Name)
-				if strings.HasPrefix(str, "/") {
-					stackMeta.Dir = project.NewPath(str)
-				} else {
-					stackMeta.Dir = inst.Workdir.Join(str)
-				}
 			case "name":
 				stackMeta.Name, err = EvalString(evalctx, attr.Expr, attr.Name)
 			case "description":
@@ -556,6 +546,101 @@ func EvalBundle(ctx context.Context, root *Root, resolveAPI resolve.API, evalctx
 	}
 
 	return evaluated, nil
+}
+
+// evalBundleStackIDs evaluates the condition, path and ID of each bundle stack and exposes
+// the ones that are not skipped as `bundle.stacks.<label>`.
+// The returned metadata only has these fields set.
+func evalBundleStackIDs(root *Root, evalctx *eval.Context, inst *hcl.Bundle, def *hcl.DefineBundle, reg *Registry) (map[string]StackMetadata, error) {
+	stacks := make(map[string]StackMetadata, len(def.Stacks))
+
+	for label, stackDef := range def.Stacks {
+		stackMeta := StackMetadata{Label: label}
+
+		if stackDef.Condition != nil {
+			value, err := evalctx.Eval(stackDef.Condition.Expr)
+			if err != nil {
+				return nil, err
+			}
+			if value.Type() != cty.Bool {
+				return nil, errors.E(
+					ErrSchema,
+					"condition has type %s but must be boolean",
+					value.Type().FriendlyName(),
+				)
+			}
+			stackMeta.Skipped = value.False()
+		}
+
+		if attr := stackDef.Metadata.Path; attr != nil {
+			str, err := EvalString(evalctx, attr.Expr, attr.Name)
+			if err != nil {
+				return nil, err
+			}
+			if strings.HasPrefix(str, "/") {
+				stackMeta.Dir = project.NewPath(str)
+			} else {
+				stackMeta.Dir = inst.Workdir.Join(str)
+			}
+		}
+
+		if !stackMeta.Skipped && stackDef.Metadata.Path != nil {
+			if attr := stackDef.Metadata.ID; attr != nil {
+				id, err := EvalString(evalctx, attr.Expr, attr.Name)
+				if err != nil {
+					return nil, err
+				}
+				if err := validateID(id, "metadata.id"); err != nil {
+					return nil, errors.E(ErrStackValidation, err, attr.Range)
+				}
+				stackMeta.DeclaredID = id
+			}
+
+			tree, ok := root.Lookup(stackMeta.Dir)
+			exists := ok && tree.IsStack()
+			switch {
+			case exists && tree.Node.Stack.ID != "":
+				stackMeta.ID = tree.Node.Stack.ID
+			case stackMeta.DeclaredID != "":
+				stackMeta.ID = stackMeta.DeclaredID
+			case !exists:
+				stackMeta.ID = reg.newStackID(stackMeta.Dir)
+			}
+		}
+
+		stacks[label] = stackMeta
+	}
+
+	var bundleMap map[string]cty.Value
+	if bundleNS, ok := evalctx.GetNamespace("bundle"); ok {
+		bundleMap = bundleNS.AsValueMap()
+	} else {
+		bundleMap = map[string]cty.Value{}
+	}
+	bundleMap["stacks"] = makeBundleStacksObject(maps.Values(stacks))
+	evalctx.SetNamespace("bundle", bundleMap)
+
+	return stacks, nil
+}
+
+// makeBundleStacksObject returns an object with the ID and path of each stack by its label.
+// Skipped stacks are left out.
+func makeBundleStacksObject(stacks iter.Seq[StackMetadata]) cty.Value {
+	vals := map[string]cty.Value{}
+	for st := range stacks {
+		if st.Skipped || st.Label == "" {
+			continue
+		}
+		id := cty.NullVal(cty.String)
+		if st.ID != "" {
+			id = cty.StringVal(st.ID)
+		}
+		vals[st.Label] = cty.ObjectVal(map[string]cty.Value{
+			"id":   id,
+			"path": cty.StringVal(st.Dir.String()),
+		})
+	}
+	return cty.ObjectVal(vals)
 }
 
 // EvalBundleInputSchemas evaluates input definitions into type schemas for a bundle.

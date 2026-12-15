@@ -70,7 +70,7 @@ func (p stackIDProject) attr(name, attr string) string {
 	p.t.Helper()
 	data, err := os.ReadFile(filepath.Join(p.s.RootDir(), filepath.FromSlash(name)))
 	assert.NoError(p.t, err)
-	m := regexp.MustCompile(`(?m)^\s*` + attr + `\s*=\s*"([^"]*)"`).FindSubmatch(data)
+	m := regexp.MustCompile(`(?m)(?:^|[\s{])` + attr + `\s*=\s*"([^"]*)"`).FindSubmatch(data)
 	if m == nil {
 		p.t.Fatalf("attribute %s not found in %s:\n%s", attr, name, data)
 	}
@@ -160,7 +160,7 @@ bundle "` + name + `" {
 
 const (
 	pairProducer = "stacks/pair/producer/stack.tm.hcl"
-	pairConsumer = "stacks/pair/consumer/ref.hcl"
+	pairConsumer = "stacks/pair/consumer/component_ref_ref.hcl"
 )
 
 func TestBundleStackIDDeclared(t *testing.T) {
@@ -233,7 +233,7 @@ func TestBundleStackIDFromOtherBundle(t *testing.T) {
 				"main.tm.hcl":             instance("a") + instance("b"),
 			})
 			p.mustGenerate()
-			assert.EqualStrings(t, p.attr("stacks/a/producer/stack.tm.hcl", "id"), p.attr("stacks/b/consumer/ref.hcl", "ref"))
+			assert.EqualStrings(t, p.attr("stacks/a/producer/stack.tm.hcl", "id"), p.attr("stacks/b/consumer/component_ref_ref.hcl", "ref"))
 			p.mustBeStable()
 		})
 	}
@@ -358,8 +358,8 @@ func TestBundleStackIDSharedStackDir(t *testing.T) {
 	})
 	p.mustGenerate()
 	id := p.attr("stacks/shared/stack.tm.hcl", "id")
-	assert.EqualStrings(t, id, p.attr("stacks/a/consumer/ref.hcl", "ref"))
-	assert.EqualStrings(t, id, p.attr("stacks/b/consumer/ref.hcl", "ref"))
+	assert.EqualStrings(t, id, p.attr("stacks/a/consumer/component_ref_ref.hcl", "ref"))
+	assert.EqualStrings(t, id, p.attr("stacks/b/consumer/component_ref_ref.hcl", "ref"))
 
 	p = newStackIDProject(t, map[string]string{
 		"bundles/a/bundle.tm.hcl": shared("a", `id = "one"`),

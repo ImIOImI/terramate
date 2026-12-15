@@ -107,6 +107,7 @@ type Condition struct {
 
 // StackMetadata represents the metadata of a stack.
 type StackMetadata struct {
+	ID   *ast.Attribute
 	Path *ast.Attribute
 
 	Name        *ast.Attribute
@@ -1178,6 +1179,7 @@ func parseDefineBundleStackBlock(stacks map[string]*DefineStack, block *ast.Merg
 				}
 
 				validAttrs := map[string]**ast.Attribute{
+					"id":          &stack.Metadata.ID,
 					"path":        &stack.Metadata.Path,
 					"name":        &stack.Metadata.Name,
 					"description": &stack.Metadata.Description,
@@ -1223,6 +1225,7 @@ func parseDefineBundleStackBlock(stacks map[string]*DefineStack, block *ast.Merg
 		}
 		errs := errors.L()
 		validAttrs := map[string]**ast.Attribute{
+			"id":          &stack.Metadata.ID,
 			"path":        &stack.Metadata.Path,
 			"name":        &stack.Metadata.Name,
 			"description": &stack.Metadata.Description,
